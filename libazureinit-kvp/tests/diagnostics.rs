@@ -15,7 +15,8 @@ use libazureinit_kvp::{
     DecodeError, Diagnostic, DiagnosticPayload, DiagnosticReader,
     DiagnosticWriter, Encoding, Entry, Kind, KvpError, KvpPool, KvpPoolStore,
     Outcome, PoolMode, ProvisioningReport, RawKeyValue, ReportPpsType,
-    DIAGNOSTIC_VERSION_ID, MAX_CHUNK_BYTES, PROVISIONING_REPORT_KEY,
+    ReportResult, DIAGNOSTIC_VERSION_ID, MAX_CHUNK_BYTES,
+    PROVISIONING_REPORT_KEY,
 };
 use rstest::rstest;
 use tempfile::TempDir;
@@ -189,6 +190,38 @@ fn span_and_point_events_round_trip_with_a_report(
 }
 
 #[rstest]
+#[case::in_progress("result=in_progress", ReportResult::InProgress, None)]
+#[case::success("result=success", ReportResult::Success, None)]
+#[case::failure(
+    "result=error|reason=bad config",
+    ReportResult::Error,
+    Some("bad config")
+)]
+fn parsed_report_exposes_typed_fields(
+    #[case] state_fields: &str,
+    #[case] result: ReportResult,
+    #[case] reason: Option<&str>,
+) {
+    let timestamp = "2026-06-17T08:30:00+02:00";
+    let report: ProvisioningReport = format!(
+        "{state_fields}|agent={AGENT}|vm_id={VM_ID}|timestamp={timestamp}|\
+         pps_type=Savable|detail=first|detail=second"
+    )
+    .parse()
+    .unwrap();
+
+    assert_eq!(report.result(), result);
+    assert_eq!(report.agent(), AGENT);
+    assert_eq!(report.vm_id(), VM_ID);
+    assert_eq!(report.timestamp(), timestamp);
+    assert_eq!(report.reason(), reason);
+    assert_eq!(
+        report.extra().collect::<Vec<_>>(),
+        [("detail", "first"), ("detail", "second")]
+    );
+}
+
+#[rstest]
 #[case::in_progress(
     |store: &KvpPoolStore, agent: &str, vm_id: &str| {
         report_in_progress(store, agent, vm_id, ReportPpsType::Savable)
@@ -245,7 +278,7 @@ fn report_helpers_publish_typed_states(
         panic!("expected a provisioning report, got {entries:?}");
     };
     let value = serde_json::to_value(report).unwrap();
-    let timestamp = value["timestamp"].as_str().unwrap();
+    let timestamp = report.timestamp();
     let captured = UtcDateTime::parse(timestamp, &Rfc3339).unwrap();
     assert!((before..=after).contains(&captured));
     let mut expected = serde_json::json!({
