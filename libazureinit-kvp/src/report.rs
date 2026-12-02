@@ -19,7 +19,7 @@ fn now_rfc3339() -> String {
 /// State of a provisioning attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-enum ReportResult {
+pub enum ReportResult {
     /// No final result has been published for this attempt.
     InProgress,
     /// Provisioning completed successfully.
@@ -96,8 +96,9 @@ impl std::fmt::Display for ReportPpsType {
 /// [`in_progress`](Self::in_progress), [`success`](Self::success), and
 /// [`failure`](Self::failure) capture the current time. Add optional context
 /// with the builder methods, then call [`write_report`] to persist it. Existing
-/// stored reports can be parsed with [`str::parse`]; parsing preserves their
-/// timestamps.
+/// stored reports can be parsed with [`str::parse`] without changing their
+/// [`timestamp`](Self::timestamp). Use [`result`](Self::result) to inspect
+/// the state and [`extra`](Self::extra) to iterate over supporting data.
 ///
 /// See the [provisioning report contract] for the stored format.
 ///
@@ -148,6 +149,38 @@ pub struct ProvisioningReport {
 }
 
 impl ProvisioningReport {
+    /// Returns the provisioning state.
+    pub fn result(&self) -> ReportResult {
+        self.result
+    }
+
+    /// Returns the reporting agent identifier.
+    pub fn agent(&self) -> &str {
+        &self.agent
+    }
+
+    /// Returns the recorded VM identifier.
+    pub fn vm_id(&self) -> &str {
+        &self.vm_id
+    }
+
+    /// Returns the original RFC 3339 timestamp.
+    pub fn timestamp(&self) -> &str {
+        &self.timestamp
+    }
+
+    /// Returns the failure reason for error reports only.
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+
+    /// Yields supporting pairs in report order, preserving duplicate keys.
+    pub fn extra(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.extra
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+
     /// Creates a report marking the start of a new provisioning attempt.
     ///
     /// Starts with a fresh timestamp and no prior failure context.

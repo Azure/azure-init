@@ -101,6 +101,6 @@ pub use diagnostics::{
 pub use error::KvpError;
 pub use report::{
     report_failure, report_in_progress, report_success, write_report,
-    ProvisioningReport, ReportPpsType, PROVISIONING_REPORT_KEY,
+    ProvisioningReport, ReportPpsType, ReportResult, PROVISIONING_REPORT_KEY,
 };
 pub use store::{KvpPool, KvpPoolStore, PoolMode};
