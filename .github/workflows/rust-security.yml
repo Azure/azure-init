@@ -21,7 +21,7 @@ concurrency:
 jobs:
   cargo-audit:
     name: RustSec dependency audit
-    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]'
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
