@@ -50,6 +50,17 @@ and the Hyper-V host:
 The guest application never talks directly to VMBus. It only
 reads and writes pool files; the daemon and kernel handle transport.
 
+### WireServer reporting
+
+`libazureinit-kvp` includes a blocking HTTP client; no Cargo feature is needed.
+Pass the same `ProvisioningReport` to `write_report` for local KVP storage and
+to `wireserver::Client::send` for HTTP delivery. Neither operation triggers the other.
+
+The client accepts the modern `/provisioning/health` URL and sends JSON only.
+Legacy XML health URLs are rejected before any request. A successful send means
+WireServer acknowledged the report (HTTP 2xx), not that Azure completed provisioning.
+See the [client documentation and example](../libazureinit-kvp/src/wireserver.rs).
+
 ---
 
 ## Pool files
