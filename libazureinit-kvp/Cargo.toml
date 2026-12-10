@@ -21,7 +21,7 @@ tracing = "0.1.40"
 uuid.workspace = true
 
 [dev-dependencies]
-rstest = { version = "0.28", default-features = false }
+rstest = { version = "0.29", default-features = false }
 tempfile = "3"
 
 [lib]
