@@ -57,7 +57,7 @@ members = [
 ]
 
 [workspace.package]
-rust-version = "1.88"
+rust-version = "1.89"
 
 [workspace.dependencies]
 # uuid 1.27 and newer require Rust 1.89.
