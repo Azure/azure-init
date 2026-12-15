@@ -37,12 +37,22 @@ const RETRY_DELAY: Duration = Duration::from_secs(1);
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// The sender, health URL, or timeout passed to [`Client::new`] was rejected.
     #[error("invalid WireServer configuration: {0}")]
     InvalidConfiguration(&'static str),
+    /// The HTTP client could not be built, or a request failed or timed out.
     #[error("WireServer HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
+    /// WireServer returned a non-2xx response.
     #[error("WireServer {url} returned HTTP {status}")]
-    HttpStatus { url: Url, status: StatusCode },
+    HttpStatus {
+        /// The health endpoint that returned the response.
+        url: Url,
+        /// The non-success status returned by WireServer.
+        status: StatusCode,
+    },
+    /// The time budget expired before the first request could start.
+    /// If retry time runs out after an attempt, `send` returns its last error instead.
     #[error("WireServer delivery deadline expired")]
     Deadline,
 }

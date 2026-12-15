@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
@@ -121,6 +122,38 @@ fn failure_preserves_the_original_report_without_truncation() {
 }
 
 #[test]
+fn failure_report_bypasses_environment_proxies() {
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", proxy.local_addr().unwrap());
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "failure_preserves_the_original_report_without_truncation",
+        ])
+        .env("HTTP_PROXY", &url)
+        .env("http_proxy", &url)
+        .env("ALL_PROXY", &url)
+        .env("all_proxy", &url)
+        .env("NO_PROXY", "")
+        .env("no_proxy", "")
+        .env_remove("REQUEST_METHOD") // CGI mode would itself disable environment proxies.
+        .output()
+        .unwrap();
+
+    assert!(
+        matches!(proxy.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock),
+        "the WireServer client connected to the proxy"
+    );
+    // An --exact filter matching zero tests also exits successfully.
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
+        "expected the child to run and pass the delivery test: {output:?}"
+    );
+}
+
+#[test]
 fn in_progress_identifies_the_vm() {
     let report = ProvisioningReport::in_progress(
         "recorded-agent",
@@ -188,29 +221,24 @@ fn retry_replays_the_same_post(#[case] first: Option<&'static str>) {
 }
 
 #[rstest]
-#[case("401 Unauthorized", 401)]
-#[case("403 Forbidden", 403)]
-#[case("405 Method Not Allowed", 405)]
-#[case("501 Not Implemented", 501)]
-#[case("302 Found\r\nLocation: /other", 302)]
-fn terminal_status_neither_retries_nor_redirects(
+#[case("401 Unauthorized", 401, BUDGET)]
+#[case("403 Forbidden", 403, BUDGET)]
+#[case("405 Method Not Allowed", 405, BUDGET)]
+#[case("501 Not Implemented", 501, BUDGET)]
+#[case("302 Found\r\nLocation: /other", 302, BUDGET)]
+#[case::http_503_no_time_to_retry(
+    "503 Service Unavailable",
+    503,
+    Duration::from_secs(1)
+)]
+fn returns_status_without_another_post(
     #[case] response: &'static str,
     #[case] code: u16,
+    #[case] budget: Duration,
 ) {
-    let (result, posts) = exchange(&success(), BUDGET, |_| Some(response));
+    let (result, posts) = exchange(&success(), budget, |_| Some(response));
     assert!(
         matches!(result, Err(Error::HttpStatus { status, .. }) if status.as_u16() == code)
-    );
-    assert_eq!(posts.len(), 1);
-}
-
-#[test]
-fn retryable_status_is_returned_when_no_retry_fits() {
-    let (result, posts) = exchange(&success(), Duration::from_secs(1), |_| {
-        Some("503 Service Unavailable")
-    });
-    assert!(
-        matches!(result, Err(Error::HttpStatus { status, .. }) if status.as_u16() == 503)
     );
     assert_eq!(posts.len(), 1);
 }
