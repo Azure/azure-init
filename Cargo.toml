@@ -28,7 +28,7 @@ assert_cmd = "2.0.16"
 predicates = "3.1.2"
 predicates-core = "1.0.8"
 predicates-tree = "1.0.11"
-rstest = { version = "0.28", default-features = false }
+rstest = { version = "0.29", default-features = false }
 tempfile = "3.3.0"
 
 [dependencies.libazureinit]
@@ -57,11 +57,11 @@ members = [
 ]
 
 [workspace.package]
-rust-version = "1.88"
+rust-version = "1.89"
 
 [workspace.dependencies]
 # uuid 1.27 and newer require Rust 1.89.
-uuid = { version = ">=1.3, <1.27", features = ["v4"] }
+uuid = { version = ">=1.3, <1.30", features = ["v4"] }
 
 [features]
 passwd = []
