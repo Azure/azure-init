@@ -6,15 +6,16 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use libazureinit_kvp::wireserver::{Client, Error};
+use libazureinit_kvp::wireserver::{Client, DeliveryTiming, Error};
 use libazureinit_kvp::{ProvisioningReport, ReportPpsType};
 use rstest::rstest;
 use serde_json::{json, Value};
 
 const SENDER: &str = "afterburn/test";
 const BUDGET: Duration = Duration::from_secs(8);
+const DEFAULT_TIMING: DeliveryTiming = DeliveryTiming::new(BUDGET);
 
 struct Request {
     line: String,
@@ -45,7 +46,7 @@ fn receive(stream: &mut TcpStream) -> Request {
 /// `None` drops the connection before acknowledging the request.
 fn exchange(
     report: &ProvisioningReport,
-    budget: Duration,
+    timing: DeliveryTiming,
     mut respond: impl FnMut(usize) -> Option<&'static str>,
 ) -> (Result<(), Error>, Vec<Request>) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -54,7 +55,7 @@ fn exchange(
         "http://{}/provisioning/health",
         server.local_addr().unwrap()
     );
-    let client = Client::new(SENDER, &url, budget).unwrap();
+    let client = Client::with_timing(SENDER, &url, timing).unwrap();
     thread::scope(|scope| {
         let send = scope.spawn(|| client.send(report));
         let mut requests = Vec::new();
@@ -93,7 +94,8 @@ fn failure() -> ProvisioningReport {
 }
 
 fn assert_delivery(report: &ProvisioningReport, expected: Value) {
-    let (result, posts) = exchange(report, BUDGET, |_| Some("201 Created"));
+    let (result, posts) =
+        exchange(report, DEFAULT_TIMING, |_| Some("201 Created"));
     result.unwrap();
     assert_eq!(posts.len(), 1);
     let post = &posts[0];
@@ -189,7 +191,7 @@ fn rejects_invalid_settings_and_non_json_health_routes_at_setup() {
             "{url}"
         );
     }
-    for (sender, timeout) in [
+    for (sender, total_timeout) in [
         ("", BUDGET),
         (" agent ", BUDGET),
         ("a\nb", BUDGET),
@@ -197,7 +199,11 @@ fn rejects_invalid_settings_and_non_json_health_routes_at_setup() {
         (SENDER, Duration::MAX),
     ] {
         assert!(matches!(
-            Client::new(sender, "http://fabric/provisioning/health", timeout),
+            Client::new(
+                sender,
+                "http://fabric/provisioning/health",
+                total_timeout
+            ),
             Err(Error::InvalidConfiguration(_))
         ));
     }
@@ -213,7 +219,7 @@ fn rejects_invalid_settings_and_non_json_health_routes_at_setup() {
 #[case::dropped_connection(None)]
 fn retry_replays_the_same_post(#[case] first: Option<&'static str>) {
     let replies = [first, Some("204 No Content")];
-    let (result, posts) = exchange(&failure(), BUDGET, |i| replies[i]);
+    let (result, posts) = exchange(&failure(), DEFAULT_TIMING, |i| replies[i]);
     result.unwrap();
     assert_eq!(posts.len(), 2);
     assert_eq!(posts[0].line, posts[1].line);
@@ -236,7 +242,8 @@ fn returns_status_without_another_post(
     #[case] code: u16,
     #[case] budget: Duration,
 ) {
-    let (result, posts) = exchange(&success(), budget, |_| Some(response));
+    let (result, posts) =
+        exchange(&success(), DeliveryTiming::new(budget), |_| Some(response));
     assert!(
         matches!(result, Err(Error::HttpStatus { status, .. }) if status.as_u16() == code)
     );
@@ -245,8 +252,10 @@ fn returns_status_without_another_post(
 
 #[test]
 fn a_retry_uses_the_remaining_budget_not_a_fresh_timeout() {
-    let (result, posts) =
-        exchange(&success(), Duration::from_secs(2), |i| match i {
+    let (result, posts) = exchange(
+        &success(),
+        DeliveryTiming::new(Duration::from_secs(2)),
+        |i| match i {
             0 => Some("503 Service Unavailable"),
             1 => {
                 // After the one-second retry wait, the client must time out before this disconnect.
@@ -254,10 +263,49 @@ fn a_retry_uses_the_remaining_budget_not_a_fresh_timeout() {
                 None
             }
             _ => panic!("unexpected retry after the deadline"),
-        });
+        },
+    );
     assert!(
         matches!(&result, Err(Error::Http(error)) if error.is_timeout()),
         "{result:?}"
     );
     assert_eq!(posts.len(), 2);
+}
+
+#[test]
+fn configured_retry_interval_is_independent_of_the_connect_timeout() {
+    let mut timing = DeliveryTiming::new(Duration::from_millis(900));
+    timing.connect_timeout = Some(Duration::from_secs(2));
+    timing.retry_interval = Duration::from_millis(50);
+    let mut first = None;
+    let (result, posts) = exchange(&failure(), timing, |i| match i {
+        0 => {
+            first = Some(Instant::now());
+            Some("503 Service Unavailable")
+        }
+        1 => {
+            assert!(first.unwrap().elapsed() >= timing.retry_interval);
+            Some("201 Created")
+        }
+        _ => panic!("unexpected extra retry"),
+    });
+    result.unwrap();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0].body, posts[1].body);
+}
+
+#[test]
+fn stalled_post_hits_its_request_timeout_before_the_total_budget() {
+    let mut timing = DeliveryTiming::new(BUDGET);
+    timing.request_timeout = Duration::from_millis(200);
+    timing.retry_interval = BUDGET;
+    let (result, posts) = exchange(&success(), timing, |_| {
+        thread::sleep(Duration::from_millis(500));
+        None
+    });
+    assert!(
+        matches!(&result, Err(Error::Http(error)) if error.is_timeout()),
+        "{result:?}"
+    );
+    assert_eq!(posts.len(), 1);
 }
