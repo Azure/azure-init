@@ -1,10 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Read and write Hyper-V KVP metadata on Linux guests.
+//! Read and write Hyper-V KVP metadata, and report health to Azure WireServer.
 //!
 //! KVP (Key-Value Pair) data exchange lets a VM share small text records with
-//! its host without network connectivity. This library operates on the local
+//! its host without network connectivity. KVP operations use the local
 //! pool files, normally in `/var/lib/hyperv`. The Hyper-V daemon and kernel
 //! handle transport; writing a file does not itself notify the host.
 //!
@@ -17,6 +17,8 @@
 //!   one replaceable provisioning state. Use [`ProvisioningReport`] and
 //!   [`write_report`] for additional context or to reuse a report across
 //!   transports.
+//! - [`wireserver::Client`] sends a report to the JSON health endpoint over HTTP.
+//!   Sending never accesses a pool, and writing a pool never sends HTTP.
 //! - [`KvpPoolStore`] reads and writes ordinary key/value records. Use
 //!   [`insert`](KvpPoolStore::insert) to update a key, or
 //!   [`append`](KvpPoolStore::append) to preserve duplicates.
@@ -90,6 +92,7 @@ mod report;
 mod store;
 mod timestamp;
 mod vm_id;
+pub mod wireserver;
 
 pub use cli::run;
 pub use diagnostics::{
