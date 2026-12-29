@@ -8,14 +8,14 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use libazureinit_kvp::wireserver::{Client, DeliveryTiming, Error};
+use libazureinit_kvp::wireserver::{Client, ClientTimingOptions, Error};
 use libazureinit_kvp::{ProvisioningReport, ReportPpsType};
 use rstest::rstest;
 use serde_json::{json, Value};
 
 const SENDER: &str = "afterburn/test";
 const BUDGET: Duration = Duration::from_secs(8);
-const DEFAULT_TIMING: DeliveryTiming = DeliveryTiming::new(BUDGET);
+const DEFAULT_TIMING: ClientTimingOptions = ClientTimingOptions::new(BUDGET);
 
 struct Request {
     line: String,
@@ -46,7 +46,7 @@ fn receive(stream: &mut TcpStream) -> Request {
 /// `None` drops the connection before acknowledging the request.
 fn exchange(
     report: &ProvisioningReport,
-    timing: DeliveryTiming,
+    timing: ClientTimingOptions,
     mut respond: impl FnMut(usize) -> Option<&'static str>,
 ) -> (Result<(), Error>, Vec<Request>) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -243,7 +243,9 @@ fn returns_status_without_another_post(
     #[case] budget: Duration,
 ) {
     let (result, posts) =
-        exchange(&success(), DeliveryTiming::new(budget), |_| Some(response));
+        exchange(&success(), ClientTimingOptions::new(budget), |_| {
+            Some(response)
+        });
     assert!(
         matches!(result, Err(Error::HttpStatus { status, .. }) if status.as_u16() == code)
     );
@@ -254,7 +256,7 @@ fn returns_status_without_another_post(
 fn a_retry_uses_the_remaining_budget_not_a_fresh_timeout() {
     let (result, posts) = exchange(
         &success(),
-        DeliveryTiming::new(Duration::from_secs(2)),
+        ClientTimingOptions::new(Duration::from_secs(2)),
         |i| match i {
             0 => Some("503 Service Unavailable"),
             1 => {
@@ -274,7 +276,7 @@ fn a_retry_uses_the_remaining_budget_not_a_fresh_timeout() {
 
 #[test]
 fn configured_retry_interval_is_independent_of_the_connect_timeout() {
-    let mut timing = DeliveryTiming::new(Duration::from_millis(900));
+    let mut timing = ClientTimingOptions::new(Duration::from_millis(900));
     timing.connect_timeout = Some(Duration::from_secs(2));
     timing.retry_interval = Duration::from_millis(50);
     let mut first = None;
@@ -296,7 +298,7 @@ fn configured_retry_interval_is_independent_of_the_connect_timeout() {
 
 #[test]
 fn stalled_post_hits_its_request_timeout_before_the_total_budget() {
-    let mut timing = DeliveryTiming::new(BUDGET);
+    let mut timing = ClientTimingOptions::new(BUDGET);
     timing.request_timeout = Duration::from_millis(200);
     timing.retry_interval = BUDGET;
     let (result, posts) = exchange(&success(), timing, |_| {

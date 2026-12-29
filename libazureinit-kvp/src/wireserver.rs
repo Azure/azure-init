@@ -34,7 +34,7 @@ use crate::{ProvisioningReport, ReportResult};
 /// must be positive and representable on the monotonic clock.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
-pub struct DeliveryTiming {
+pub struct ClientTimingOptions {
     /// Maximum time for one [`Client::send`], including requests and retry waits.
     pub total_timeout: Duration,
     /// Optional limit for establishing a connection. By default the request
@@ -47,7 +47,7 @@ pub struct DeliveryTiming {
     pub retry_interval: Duration,
 }
 
-impl DeliveryTiming {
+impl ClientTimingOptions {
     /// Use the same defaults as [`Client::new`] with an explicit total budget.
     pub const fn new(total_timeout: Duration) -> Self {
         Self {
@@ -130,7 +130,7 @@ impl Error {
 pub struct Client {
     http: reqwest::blocking::Client,
     endpoint: Url,
-    timing: DeliveryTiming,
+    timing: ClientTimingOptions,
 }
 
 impl Client {
@@ -144,7 +144,7 @@ impl Client {
         Self::with_timing(
             sender,
             health_url,
-            DeliveryTiming::new(total_timeout),
+            ClientTimingOptions::new(total_timeout),
         )
     }
 
@@ -154,10 +154,10 @@ impl Client {
     ///
     /// ```no_run
     /// use std::time::Duration;
-    /// use libazureinit_kvp::wireserver::{Client, DeliveryTiming};
+    /// use libazureinit_kvp::wireserver::{Client, ClientTimingOptions};
     ///
     /// # fn main() -> Result<(), libazureinit_kvp::wireserver::Error> {
-    /// let mut timing = DeliveryTiming::new(Duration::from_secs(30));
+    /// let mut timing = ClientTimingOptions::new(Duration::from_secs(30));
     /// timing.connect_timeout = Some(Duration::from_secs(2));
     /// timing.request_timeout = Duration::from_secs(5);
     /// timing.retry_interval = Duration::from_millis(500);
@@ -168,7 +168,7 @@ impl Client {
     pub fn with_timing(
         sender: &str,
         health_url: &str,
-        timing: DeliveryTiming,
+        timing: ClientTimingOptions,
     ) -> Result<Self, Error> {
         let endpoint = Url::parse(health_url).map_err(|_| {
             Error::InvalidConfiguration("expected an absolute HTTP health URL")
@@ -209,7 +209,7 @@ impl Client {
     }
 
     fn http_builder(
-        timing: &DeliveryTiming,
+        timing: &ClientTimingOptions,
     ) -> reqwest::blocking::ClientBuilder {
         reqwest::blocking::Client::builder()
             .connect_timeout(timing.connect_timeout)
@@ -312,7 +312,7 @@ mod tests {
             }
         }
 
-        let mut timing = DeliveryTiming::new(Duration::from_secs(2));
+        let mut timing = ClientTimingOptions::new(Duration::from_secs(2));
         timing.connect_timeout = Some(Duration::from_millis(50));
         let http = Client::http_builder(&timing)
             .dns_resolver(Arc::new(PendingDns))
@@ -328,18 +328,18 @@ mod tests {
 
     #[test]
     fn invalid_timing_is_rejected_at_setup() {
-        let valid = DeliveryTiming::new(Duration::from_secs(2));
+        let valid = ClientTimingOptions::new(Duration::from_secs(2));
         for invalid in [Duration::ZERO, Duration::MAX] {
             for timing in [
-                DeliveryTiming {
+                ClientTimingOptions {
                     connect_timeout: Some(invalid),
                     ..valid
                 },
-                DeliveryTiming {
+                ClientTimingOptions {
                     request_timeout: invalid,
                     ..valid
                 },
-                DeliveryTiming {
+                ClientTimingOptions {
                     retry_interval: invalid,
                     ..valid
                 },
