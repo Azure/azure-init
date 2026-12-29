@@ -1,5 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
+mod health;
 mod logging;
 mod tracing_layer;
 
@@ -7,6 +8,7 @@ use std::{future::Future, path::PathBuf};
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use health::{send_health_report, REPORT_AGENT};
 use libazureinit::{
     config::{Config, Wireserver},
     error::Error as LibError,
@@ -18,7 +20,6 @@ use libazureinit::{
     Provision, User,
 };
 use libazureinit_kvp::{
-    wireserver::{Client as HealthClient, ClientTimingOptions},
     write_report, KvpPoolStore, ProvisioningReport, ReportPpsType,
 };
 use std::process::ExitCode;
@@ -28,7 +29,6 @@ use tracing::instrument;
 use tracing_subscriber::{prelude::*, Layer};
 
 const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
-const REPORT_AGENT: &str = concat!("Azure-Init/", env!("CARGO_PKG_VERSION"));
 
 fn version_string() -> String {
     if let Some(v) = option_env!("AZURE_INIT_VERSION") {
@@ -298,28 +298,6 @@ async fn write_kvp_report(
     Ok(())
 }
 
-async fn send_health_report(
-    config: &Wireserver,
-    report: &ProvisioningReport,
-) -> Result<(), anyhow::Error> {
-    let seconds = Duration::try_from_secs_f64;
-    let connect = seconds(config.connection_timeout_secs)?;
-    let mut timing =
-        ClientTimingOptions::new(seconds(config.total_retry_timeout_secs)?);
-    timing.connect_timeout = Some(connect);
-    timing.request_timeout = seconds(config.read_timeout_secs)?;
-    // azure-init has always waited one connection timeout between attempts.
-    timing.retry_interval = connect;
-    let endpoint = config.health_endpoint.clone();
-    let report = report.clone();
-    tokio::task::spawn_blocking(move || {
-        let sender = format!("azure-init v{}", libazureinit::VERSION);
-        HealthClient::with_timing(&sender, &endpoint, timing)?.send(&report)
-    })
-    .await??;
-    Ok(())
-}
-
 /// Reporting failures never replace the actual provisioning result.
 async fn provision_with_reporting(
     config: &Wireserver,
@@ -361,10 +339,14 @@ async fn provision_with_reporting(
         }
     };
     let http = async {
-        if let Err(error) = send_health_report(config, &report).await {
-            tracing::warn!(
+        match send_health_report(config, &report).await {
+            Ok(()) => tracing::info!(
+                result = %report.result(),
+                "WireServer acknowledged the provisioning report"
+            ),
+            Err(error) => tracing::error!(
                 "Failed to send provisioning report to wireserver: {error:?}"
-            );
+            ),
         }
     };
     tokio::join!(kvp, http);
@@ -1124,11 +1106,13 @@ mod tests {
     async fn http_retries_reuse_the_final_kvp_report() {
         let dir = TempDir::new().unwrap();
         let store = store_at(&dir);
-        let (config, server) = mock_wireserver(vec![
+        let (mut config, server) = mock_wireserver(vec![
             StatusCode::SERVICE_UNAVAILABLE,
             StatusCode::CREATED,
         ])
         .await;
+        // The configured 100 ms retry fits, but the client's one-second default would not.
+        config.total_retry_timeout_secs = 1.0;
         let result =
             provision_with_reporting(&config, Some(&store), VM_ID, async {
                 Err(LibError::UnhandledError {
@@ -1225,11 +1209,43 @@ mod tests {
         reporting.await.unwrap().unwrap();
     }
 
-    #[rstest]
-    #[case::delivered(StatusCode::OK)]
-    #[case::delivery_failed(StatusCode::FORBIDDEN)]
+    fn child_stderr(test: &str, key: &str, value: &str) -> String {
+        let output = assert_cmd::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(key, value)
+            .env_remove("AZURE_INIT_LOG")
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    }
+
     #[tokio::test]
-    async fn invalid_configuration_reports_failure(#[case] status: StatusCode) {
+    async fn invalid_configuration_reports_failure() {
+        const CHILD: &str = "AZURE_INIT_TEST_CONFIG_REPORT_STATUS";
+        let Ok(status) = std::env::var(CHILD) else {
+            for status in [StatusCode::OK, StatusCode::FORBIDDEN] {
+                let stderr = child_stderr(
+                    "tests::invalid_configuration_reports_failure",
+                    CHILD,
+                    status.as_str(),
+                );
+                assert!(
+                    stderr.contains("Failed to load configuration:"),
+                    "{stderr}"
+                );
+                assert_eq!(
+                    stderr.contains(
+                        "Failed to send provisioning failure report:"
+                    ),
+                    !status.is_success(),
+                    "{stderr}"
+                );
+            }
+            return;
+        };
+
         let dir = TempDir::new().unwrap();
         let log = dir.path().join("azure-init.log");
         let data = dir.path().join("data");
@@ -1246,7 +1262,8 @@ mod tests {
             ),
         )
         .unwrap();
-        let (fallback, server) = mock_wireserver(vec![status]).await;
+        let (fallback, server) =
+            mock_wireserver(vec![status.parse().unwrap()]).await;
         let opts = Cli::parse_from([
             "azure-init",
             "--config",
@@ -1268,6 +1285,7 @@ mod tests {
         );
         let report: ProvisioningReport = description.parse().unwrap();
         let value = serde_json::to_value(report).unwrap();
+        assert_eq!(value["result"], "error");
         assert_eq!(value["reason"], "failed to load sshd config");
         assert_eq!(value["agent"], REPORT_AGENT);
         assert_eq!(value["extra"][0][0], "details");
@@ -1310,23 +1328,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn kvp_errors_are_visible_and_do_not_stop_reporting() {
+    #[tokio::test]
+    async fn kvp_errors_are_visible_and_do_not_stop_reporting() {
         const CHILD: &str = "AZURE_INIT_TEST_REPORT_ERRORS";
+        const ACK: &str = "WireServer acknowledged the provisioning report";
         if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(
-                std::env::current_exe().unwrap(),
-            )
-            .args([
-                "--exact",
+            let stderr = child_stderr(
                 "tests::kvp_errors_are_visible_and_do_not_stop_reporting",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            let stderr = String::from_utf8(output.stderr).unwrap();
+                CHILD,
+                "1",
+            );
             for message in [
                 "Failed to write in-progress provisioning report to KVP:",
                 "Failed to write provisioning report to KVP:",
@@ -1334,29 +1345,36 @@ mod tests {
             ] {
                 assert_eq!(stderr.matches(message).count(), 1, "{stderr}");
             }
+            assert!(!stderr.contains(ACK), "{stderr}");
             return;
         }
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::WARN)
-            .with_writer(std::io::stderr)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let dir = TempDir::new().unwrap();
-                let store = store_at(&dir);
-                std::fs::create_dir(store.path()).unwrap();
-                let (config, server) =
-                    mock_wireserver(vec![StatusCode::FORBIDDEN]).await;
-                provision_with_reporting(&config, Some(&store), VM_ID, async {
-                    Ok(())
-                })
-                .await
-                .unwrap();
-                assert_eq!(server.await.unwrap().len(), 1);
-            });
+
+        let dir = TempDir::new().unwrap();
+        let mut config = Config::default();
+        config.telemetry.kvp_diagnostics = false;
+        config.azure_init_log_path.path = dir.path().join("azure-init.log");
+        let setup = logging::setup_layers(VM_ID, &config);
+        let _guard = tracing::subscriber::set_default(setup.subscriber);
+        let store = store_at(&dir);
+        std::fs::create_dir(store.path()).unwrap();
+        let (health, server) =
+            mock_wireserver(vec![StatusCode::FORBIDDEN, StatusCode::OK]).await;
+        provision_with_reporting(&health, Some(&store), VM_ID, async {
+            Ok(())
+        })
+        .await
+        .unwrap();
+        provision_with_reporting(&health, None, VM_ID, async { Ok(()) })
+            .await
+            .unwrap();
+        assert_eq!(server.await.unwrap().len(), 2);
+        let log =
+            std::fs::read_to_string(config.azure_init_log_path.path).unwrap();
+        assert_eq!(log.matches(ACK).count(), 1, "{log}");
+        assert!(
+            log.lines()
+                .any(|line| line.contains("INFO") && line.contains(ACK)),
+            "{log}"
+        );
     }
 }

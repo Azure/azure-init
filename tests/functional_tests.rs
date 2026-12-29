@@ -1,6 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#[path = "../src/health.rs"]
+mod health;
+
+use health::{send_health_report, REPORT_AGENT};
 use libazureinit::config::Config;
 use libazureinit::imds::PublicKeys;
 use libazureinit::User;
@@ -9,11 +13,8 @@ use libazureinit::{
     reqwest::{header, Client},
     Provision,
 };
-use libazureinit_kvp::{
-    wireserver::Client as HealthClient, ProvisioningReport, ReportPpsType,
-};
+use libazureinit_kvp::{ProvisioningReport, ReportPpsType};
 use std::env;
-use std::time::Duration;
 
 #[tokio::main]
 async fn main() {
@@ -38,19 +39,12 @@ async fn main() {
     println!();
 
     println!("Reporting VM Health to wireserver");
-    let endpoint = config.wireserver.health_endpoint.clone();
-    let budget =
-        Duration::from_secs_f64(config.wireserver.total_retry_timeout_secs);
-    let health = tokio::task::spawn_blocking(move || {
-        let sender = format!("azure-init v{}", libazureinit::VERSION);
-        let vm_id = libazureinit::get_vm_id().unwrap_or_default();
-        let report =
-            ProvisioningReport::success(&sender, vm_id, ReportPpsType::None);
-        HealthClient::new(&sender, &endpoint, budget)?.send(&report)
-    })
-    .await
-    .expect("health report task panicked");
-    match health {
+    let report = ProvisioningReport::success(
+        REPORT_AGENT,
+        libazureinit::get_vm_id().unwrap_or_default(),
+        ReportPpsType::None,
+    );
+    match send_health_report(&config.wireserver, &report).await {
         Ok(()) => println!("VM Health successfully reported"),
         Err(err) => {
             println!("Failed to report health: {err:?}");
