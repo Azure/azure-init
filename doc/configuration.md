@@ -152,11 +152,14 @@ retry_interval_secs = 2 # The time to wait between failed IMDS request attempts.
 total_retry_timeout_secs = 300  # The total time allowed for all IMDS request attempts.
 
 [wireserver]
-connection_timeout_secs = 2.0  # Timeout in seconds for establishing a connection to the wire server.
-read_timeout_secs = 60  # Timeout in seconds for reading data from the wire server.
+connection_timeout_secs = 2.0  # Timeout in seconds for establishing a connection to the wire server. Also the wait between health report attempts.
+read_timeout_secs = 60  # Timeout in seconds for each health report request.
 total_retry_timeout_secs = 1200  # Total retry timeout in seconds for wire server requests.
-health_endpoint = "http://168.63.129.16/provisioning/health" # URL to POST provisioning health updates to.
+health_endpoint = "http://168.63.129.16/provisioning/health" # HTTP /provisioning/health URL to POST provisioning health updates to.
 ```
+
+Health reports are sent directly to `health_endpoint` as JSON. Proxy settings
+are ignored and redirects are not followed.
 
 ### Feature Toggles
 ```toml

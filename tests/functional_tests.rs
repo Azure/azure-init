@@ -1,15 +1,19 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#[path = "../src/health.rs"]
+mod health;
+
+use health::{send_health_report, REPORT_AGENT};
 use libazureinit::config::Config;
 use libazureinit::imds::PublicKeys;
 use libazureinit::User;
 use libazureinit::{
     imds,
     reqwest::{header, Client},
-    wireserver::report_ready,
     Provision,
 };
+use libazureinit_kvp::{ProvisioningReport, ReportPpsType};
 use std::env;
 
 #[tokio::main]
@@ -35,7 +39,12 @@ async fn main() {
     println!();
 
     println!("Reporting VM Health to wireserver");
-    match report_ready(&config.wireserver).await {
+    let report = ProvisioningReport::success(
+        REPORT_AGENT,
+        libazureinit::get_vm_id().unwrap_or_default(),
+        ReportPpsType::None,
+    );
+    match send_health_report(&config.wireserver, &report).await {
         Ok(()) => println!("VM Health successfully reported"),
         Err(err) => {
             println!("Failed to report health: {err:?}");

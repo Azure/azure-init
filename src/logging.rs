@@ -44,7 +44,6 @@ fn default_kvp_filter() -> EnvFilter {
                 "libazureinit::user::add",
                 "libazureinit::status::success",
                 "libazureinit::status::retrieved_vm_id",
-                "libazureinit::health::status",
                 "libazureinit::password::status",
             ]
             .join(","),

@@ -6,8 +6,10 @@ Features:
 
 * retrieve provisioning metadata from Azure Instance Metadata Service
 * configure the VM according to the provisioning metadata
-* report provisioning complete to Azure platform
 * basic features for instance initialisation
+
+To report provisioning health to Azure WireServer, use
+`libazureinit_kvp::wireserver::Client` from [libazureinit-kvp](../libazureinit-kvp).
 
 [azure-init](https://github.com/Azure/azure-init) is a reference implementation that leverages the APIs provided by libazureinit.
 
