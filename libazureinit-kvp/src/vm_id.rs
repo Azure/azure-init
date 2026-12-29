@@ -1,14 +1,41 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Current VM ID lookup for command-line defaults.
-//!
-//! Reads `/sys/class/dmi/id/product_uuid` and adjusts Gen1 UUID byte order.
+//! Local VM ID lookup for library callers and command-line defaults.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use uuid::Uuid;
+
+const PRODUCT_UUID_PATH: &str = "/sys/class/dmi/id/product_uuid";
+
+/// Reads the local VM ID from `/sys/class/dmi/id/product_uuid`.
+///
+/// Returns a lowercase, hyphenated UUID with byte order corrected on Gen1 VMs.
+/// This does not access the network or a KVP pool.
+///
+/// # Errors
+/// Returns the underlying I/O error if the file cannot be read, or
+/// [`io::ErrorKind::InvalidData`] if it is empty or contains an invalid UUID.
+pub fn read_vm_id() -> io::Result<String> {
+    read_vm_id_at(PRODUCT_UUID_PATH, is_vm_gen1(None, None))
+}
+
+fn read_vm_id_at(path: &str, gen1: bool) -> io::Result<String> {
+    let value = read_product_uuid(path)?;
+    let mut uuid = Uuid::parse_str(&value)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    if gen1 {
+        uuid = swap_uuid_to_little_endian(*uuid.as_bytes());
+    }
+    Ok(uuid.to_string())
+}
+
+fn read_product_uuid(path: &str) -> io::Result<String> {
+    Ok(fs::read_to_string(path)?.trim().to_lowercase())
+}
 
 /// Returns the current VM ID, adjusting UUID byte order on Gen1 VMs.
 ///
@@ -22,10 +49,10 @@ fn private_get_vm_id(
     sysfs_efi_path: Option<&str>,
     dev_efi_path: Option<&str>,
 ) -> Option<String> {
-    let path = product_uuid_path.unwrap_or("/sys/class/dmi/id/product_uuid");
+    let path = product_uuid_path.unwrap_or(PRODUCT_UUID_PATH);
 
-    let system_uuid = match fs::read_to_string(path) {
-        Ok(s) => s.trim().to_lowercase(),
+    let system_uuid = match read_product_uuid(path) {
+        Ok(s) => s,
         Err(err) => {
             tracing::error!("Failed to read VM ID from {}: {}", path, err);
             return None;
@@ -100,6 +127,43 @@ fn swap_uuid_to_little_endian(mut bytes: [u8; 16]) -> Uuid {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn read_vm_id_normalizes_both_generations_and_swaps_only_gen1() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("product_uuid");
+        let path = path.to_str().unwrap();
+        fs::write(path, " 550E8400E29B41D4A716446655440000\n").unwrap();
+
+        assert_eq!(
+            read_vm_id_at(path, false).unwrap(),
+            "550e8400-e29b-41d4-a716-446655440000"
+        );
+        assert_eq!(
+            read_vm_id_at(path, true).unwrap(),
+            "00840e55-9be2-d441-a716-446655440000"
+        );
+    }
+
+    #[test]
+    fn read_vm_id_distinguishes_missing_files_from_invalid_data() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("product_uuid");
+        let path = path.to_str().unwrap();
+        assert_eq!(
+            read_vm_id_at(path, false).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        for data in [b"".as_slice(), b" \n", b"not-a-uuid", b"\xff"] {
+            fs::write(path, data).unwrap();
+            for gen1 in [false, true] {
+                assert_eq!(
+                    read_vm_id_at(path, gen1).unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+            }
+        }
+    }
 
     #[test]
     fn gen1_when_no_efi_paths_exist() {
@@ -182,8 +246,9 @@ mod tests {
     }
 
     #[test]
-    fn get_vm_id_public_wrapper_is_callable() {
-        let _ = get_vm_id();
+    fn public_lookup_matches_the_validated_cli_default() {
+        let cli_id = get_vm_id().and_then(|id| Uuid::parse_str(&id).ok());
+        assert_eq!(crate::read_vm_id().ok(), cli_id.map(|id| id.to_string()));
     }
 
     #[test]

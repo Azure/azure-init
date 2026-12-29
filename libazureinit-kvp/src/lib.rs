@@ -9,6 +9,7 @@
 //! handle transport; writing a file does not itself notify the host.
 //!
 //! # Choose an API
+//! - [`read_vm_id`] looks up the local VM's UUID if you don't already know it.
 //! - [`DiagnosticWriter`] emits operations and observations, handling
 //!   timestamps, compression and splitting long payloads into records.
 //! - [`DiagnosticReader`] reads native and cloud-init diagnostics, provisioning
@@ -30,16 +31,13 @@
 //!
 //! ```no_run
 //! use libazureinit_kvp::{
-//!     DiagnosticWriter, Encoding, KvpPool, KvpPoolStore, Outcome, PoolMode,
+//!     read_vm_id, DiagnosticWriter, Encoding, KvpPool, KvpPoolStore, Outcome,
+//!     PoolMode,
 //! };
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let store = KvpPoolStore::new(KvpPool::Guest, PoolMode::Safe)?;
-//! let writer = DiagnosticWriter::new(
-//!     store,
-//!     "azure-init/0.1.1",
-//!     "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
-//! )?;
+//! let writer = DiagnosticWriter::new(store, "azure-init/0.1.1", read_vm_id()?)?;
 //! writer.emit_event(
 //!     "imds", "metadata retrieved", None, Some(Outcome::Ok), None,
 //! )?;
@@ -104,3 +102,4 @@ pub use report::{
     ProvisioningReport, ReportPpsType, ReportResult, PROVISIONING_REPORT_KEY,
 };
 pub use store::{KvpPool, KvpPoolStore, PoolMode};
+pub use vm_id::read_vm_id;
