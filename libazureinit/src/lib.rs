@@ -10,7 +10,6 @@ pub mod error;
 pub(crate) mod http;
 pub mod imds;
 pub mod media;
-pub mod wireserver;
 
 mod provision;
 pub use provision::{

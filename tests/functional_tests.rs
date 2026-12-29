@@ -7,10 +7,13 @@ use libazureinit::User;
 use libazureinit::{
     imds,
     reqwest::{header, Client},
-    wireserver::report_ready,
     Provision,
 };
+use libazureinit_kvp::{
+    wireserver::Client as HealthClient, ProvisioningReport, ReportPpsType,
+};
 use std::env;
+use std::time::Duration;
 
 #[tokio::main]
 async fn main() {
@@ -35,7 +38,19 @@ async fn main() {
     println!();
 
     println!("Reporting VM Health to wireserver");
-    match report_ready(&config.wireserver).await {
+    let endpoint = config.wireserver.health_endpoint.clone();
+    let budget =
+        Duration::from_secs_f64(config.wireserver.total_retry_timeout_secs);
+    let health = tokio::task::spawn_blocking(move || {
+        let sender = format!("azure-init v{}", libazureinit::VERSION);
+        let vm_id = libazureinit::get_vm_id().unwrap_or_default();
+        let report =
+            ProvisioningReport::success(&sender, vm_id, ReportPpsType::None);
+        HealthClient::new(&sender, &endpoint, budget)?.send(&report)
+    })
+    .await
+    .expect("health report task panicked");
+    match health {
         Ok(()) => println!("VM Health successfully reported"),
         Err(err) => {
             println!("Failed to report health: {err:?}");

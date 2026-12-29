@@ -9,6 +9,12 @@ writes KVP records in the pool files. The primary write target is
 pool 1 (`KVP_POOL_GUEST`, guest → host) and the primary read
 target is pool 3 (`KVP_POOL_AUTO_EXTERNAL`, host → guest).
 
+Writing a [provisioning report](diagnostics.md#provisioning-reports)
+with `write_report` only updates the local pool. Azure-init separately
+uses `libazureinit_kvp::wireserver::Client` to send the final report to
+[WireServer](configuration.md#network-configuration), even if KVP is
+disabled or the write fails.
+
 References:
 - Kernel UAPI:
   [`include/uapi/linux/hyperv.h`](https://github.com/torvalds/linux/blob/master/include/uapi/linux/hyperv.h)

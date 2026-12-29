@@ -15,9 +15,10 @@ use libazureinit::{
     is_provisioning_complete, mark_provisioning_complete,
     media::{get_mount_device, mount_parse_ovf_env, Environment},
     reqwest::{header, Client},
-    wireserver, Provision, User,
+    Provision, User,
 };
 use libazureinit_kvp::{
+    wireserver::{Client as HealthClient, ClientTimingOptions},
     write_report, KvpPoolStore, ProvisioningReport, ReportPpsType,
 };
 use std::process::ExitCode;
@@ -297,6 +298,28 @@ async fn write_kvp_report(
     Ok(())
 }
 
+async fn send_health_report(
+    config: &Wireserver,
+    report: &ProvisioningReport,
+) -> Result<(), anyhow::Error> {
+    let seconds = Duration::try_from_secs_f64;
+    let connect = seconds(config.connection_timeout_secs)?;
+    let mut timing =
+        ClientTimingOptions::new(seconds(config.total_retry_timeout_secs)?);
+    timing.connect_timeout = Some(connect);
+    timing.request_timeout = seconds(config.read_timeout_secs)?;
+    // azure-init has always waited one connection timeout between attempts.
+    timing.retry_interval = connect;
+    let endpoint = config.health_endpoint.clone();
+    let report = report.clone();
+    tokio::task::spawn_blocking(move || {
+        let sender = format!("azure-init v{}", libazureinit::VERSION);
+        HealthClient::with_timing(&sender, &endpoint, timing)?.send(&report)
+    })
+    .await??;
+    Ok(())
+}
+
 /// Reporting failures never replace the actual provisioning result.
 async fn provision_with_reporting(
     config: &Wireserver,
@@ -338,12 +361,7 @@ async fn provision_with_reporting(
         }
     };
     let http = async {
-        let sent = if result.is_ok() {
-            wireserver::report_ready(config).await
-        } else {
-            wireserver::report_failure(&report, config).await
-        };
-        if let Err(error) = sent {
+        if let Err(error) = send_health_report(config, &report).await {
             tracing::warn!(
                 "Failed to send provisioning report to wireserver: {error:?}"
             );
@@ -355,10 +373,14 @@ async fn provision_with_reporting(
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    run(Cli::parse(), &Wireserver::default()).await
+}
+
+/// `fallback_health` receives the failure report if the configuration cannot be loaded.
+async fn run(opts: Cli, fallback_health: &Wireserver) -> ExitCode {
     let vm_id: String = get_vm_id()
         .unwrap_or_else(|| "00000000-0000-0000-0000-000000000000".to_string());
 
-    let opts = Cli::parse();
     if opts.show_version {
         println!("azure-init {}", version_string());
         return ExitCode::SUCCESS;
@@ -394,15 +416,14 @@ async fn main() -> ExitCode {
             eprintln!("Failed to load configuration: {error:?}");
             eprintln!("Example configuration:\n\n{}", Config::default());
 
-            let cfg = Wireserver::default();
-
             let err = LibError::LoadSshdConfig {
                 details: format!("{error:?}"),
             };
 
             // Report the failure to the health endpoint
             let report = err.as_provisioning_report(&vm_id);
-            let report_result = wireserver::report_failure(&report, &cfg).await;
+            let report_result =
+                send_health_report(fallback_health, &report).await;
 
             if let Err(report_error) = report_result {
                 eprintln!(
@@ -659,12 +680,15 @@ mod tests {
         std::fs::create_dir(&config.azure_init_data_dir.path).unwrap();
         let marker = config.azure_init_data_dir.path.join("test.provisioned");
         std::fs::write(&marker, "").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        config.wireserver.health_endpoint = format!(
+            "http://{}/provisioning/health",
+            listener.local_addr().unwrap()
+        );
         let config_path = dir.path().join("config.toml");
         std::fs::write(&config_path, config.to_string()).unwrap();
 
-        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        proxy.set_nonblocking(true).unwrap();
-        let endpoint = format!("http://{}", proxy.local_addr().unwrap());
         // "clean" is both a libtest filter and a valid argument to the real CLI.
         assert_cmd::Command::new(std::env::current_exe().unwrap())
             .arg("clean")
@@ -673,12 +697,6 @@ mod tests {
             .env("AZURE_INIT_LOG", "off")
             .env("RUST_TEST_NOCAPTURE", "1")
             .env("RUST_TEST_THREADS", "1")
-            .env("HTTP_PROXY", &endpoint)
-            .env("http_proxy", &endpoint)
-            .env("ALL_PROXY", &endpoint)
-            .env("all_proxy", &endpoint)
-            .env("NO_PROXY", "")
-            .env("no_proxy", "")
             .timeout(Duration::from_secs(10))
             .assert()
             .success()
@@ -687,7 +705,7 @@ mod tests {
             ));
         assert!(!marker.exists(), "subscriber failure must not skip cleanup");
         assert_eq!(
-            proxy.accept().unwrap_err().kind(),
+            listener.accept().unwrap_err().kind(),
             io::ErrorKind::WouldBlock,
             "clean must not send a health report"
         );
@@ -1207,23 +1225,58 @@ mod tests {
         reporting.await.unwrap().unwrap();
     }
 
+    #[rstest]
+    #[case::delivered(StatusCode::OK)]
+    #[case::delivery_failed(StatusCode::FORBIDDEN)]
     #[tokio::test]
-    async fn progress_http_preserves_its_contract() {
-        let (config, server) = mock_wireserver(vec![StatusCode::OK]).await;
-        wireserver::report_in_progress(&config, VM_ID)
-            .await
-            .unwrap();
+    async fn invalid_configuration_reports_failure(#[case] status: StatusCode) {
+        let dir = TempDir::new().unwrap();
+        let log = dir.path().join("azure-init.log");
+        let data = dir.path().join("data");
+        let config_path = dir.path().join("invalid.toml");
+        std::fs::write(
+            &config_path,
+            format!(
+                "[ssh]\nquery_sshd_config = \"invalid\"\n\
+                 [azure_init_log_path]\npath = \"{}\"\n\
+                 [azure_init_data_dir]\npath = \"{}\"\n\
+                 [telemetry]\nkvp_diagnostics = false\n",
+                log.display(),
+                data.display()
+            ),
+        )
+        .unwrap();
+        let (fallback, server) = mock_wireserver(vec![status]).await;
+        let opts = Cli::parse_from([
+            "azure-init",
+            "--config",
+            config_path.to_str().unwrap(),
+        ]);
+        assert_eq!(
+            format!("{:?}", run(opts, &fallback).await),
+            format!("{:?}", ExitCode::FAILURE)
+        );
         let requests = server.await.unwrap();
+        let description =
+            requests[0].body["details"]["description"].as_str().unwrap();
         assert_request(
             &requests[0],
             json!({
                 "state": "NotReady",
-                "details": {
-                    "subStatus": "Provisioning",
-                    "description": format!("Provisioning is still in progress for vm_id={VM_ID}."),
-                },
+                "details": {"subStatus": "ProvisioningFailed", "description": description},
             }),
         );
+        let report: ProvisioningReport = description.parse().unwrap();
+        let value = serde_json::to_value(report).unwrap();
+        assert_eq!(value["reason"], "failed to load sshd config");
+        assert_eq!(value["agent"], REPORT_AGENT);
+        assert_eq!(value["extra"][0][0], "details");
+        assert!(value["extra"][0][1]
+            .as_str()
+            .unwrap()
+            .contains("query_sshd_config"));
+        assert!(!log.exists());
+        assert!(!data.exists());
     }
 
     #[test]
